@@ -1,17 +1,23 @@
 
 "use client";
 
-import { useState, type FormEvent } from "react";
+import {
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import TodayDate from "./TodayDate";
 
 type Task = {
-  id: number;
+  id: string | number;
   title: string;
   description: string;
   priority: "Alta" | "Média" | "Baixa";
   status: "Em andamento" | "Pendente" | "Concluída";
   dueDate: string;
 };
+
+const STORAGE_KEY = "devdesk-ai-tasks";
 
 const initialTasks: Task[] = [
   {
@@ -48,6 +54,88 @@ const initialTasks: Task[] = [
   },
 ];
 
+// Verifica se os dados recuperados possuem a estrutura esperada.
+function isTask(value: unknown): value is Task {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const task = value as Record<string, unknown>;
+
+  return (
+    (typeof task.id === "number" || typeof task.id === "string") &&
+    typeof task.title === "string" &&
+    typeof task.description === "string" &&
+    ["Alta", "Média", "Baixa"].includes(
+      task.priority as string
+    ) &&
+    ["Em andamento", "Pendente", "Concluída"].includes(
+      task.status as string
+    ) &&
+    typeof task.dueDate === "string"
+  );
+}
+
+// Escuta alterações no armazenamento.
+function subscribeToTasks(callback: () => void) {
+  window.addEventListener("storage", callback);
+  window.addEventListener("devdesk-ai-tasks-change", callback);
+
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener("devdesk-ai-tasks-change", callback);
+  };
+}
+
+// Recupera os dados do localStorage.
+function getTasksSnapshot(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch (error) {
+    console.error("Erro ao acessar tarefas:", error);
+    return null;
+  }
+}
+
+// Snapshot utilizado durante a renderização no servidor.
+function getServerTasksSnapshot() {
+  return null;
+}
+
+// Converte os dados armazenados em tarefas.
+function parseTasks(snapshot: string | null): Task[] {
+  if (!snapshot) {
+    return initialTasks;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(snapshot);
+
+    if (Array.isArray(parsed) && parsed.every(isTask)) {
+      return parsed;
+    }
+
+    console.error("Os dados salvos possuem formato inválido.");
+  } catch (error) {
+    console.error("Erro ao interpretar tarefas:", error);
+  }
+
+  return initialTasks;
+}
+
+// Salva as tarefas e notifica os componentes.
+function saveTasks(tasks: Task[]) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+
+    window.dispatchEvent(
+      new Event("devdesk-ai-tasks-change")
+    );
+  } catch (error) {
+    console.error("Erro ao salvar tarefas:", error);
+  }
+}
+
 function getPriorityClass(priority: Task["priority"]) {
   switch (priority) {
     case "Alta":
@@ -60,10 +148,27 @@ function getPriorityClass(priority: Task["priority"]) {
 }
 
 export default function Home() {
-  const [tasks, setTasks] = useState<Task[]>(initialTasks);
+  // Mantém as tarefas sincronizadas com o localStorage.
+  const tasksSnapshot = useSyncExternalStore(
+    subscribeToTasks,
+    getTasksSnapshot,
+    getServerTasksSnapshot
+  );
+
+  const tasks = parseTasks(tasksSnapshot);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
 
+  // Atualiza as tarefas no armazenamento.
+  function updateTasks(
+    updater: (currentTasks: Task[]) => Task[]
+  ) {
+    const updatedTasks = updater(tasks);
+    saveTasks(updatedTasks);
+  }
+
+  // Calcula os indicadores do dashboard.
   const completedTasks = tasks.filter(
     (task) => task.status === "Concluída"
   ).length;
@@ -109,7 +214,7 @@ export default function Home() {
     }
 
     if (editingTask) {
-      setTasks((currentTasks) =>
+      updateTasks((currentTasks) =>
         currentTasks.map((task) =>
           task.id === editingTask.id
             ? { ...task, ...taskData }
@@ -118,11 +223,14 @@ export default function Home() {
       );
     } else {
       const newTask: Task = {
-        id: Date.now(),
+        id: crypto.randomUUID(),
         ...taskData,
       };
 
-      setTasks((currentTasks) => [newTask, ...currentTasks]);
+      updateTasks((currentTasks) => [
+        newTask,
+        ...currentTasks,
+      ]);
     }
 
     handleCloseModal();
@@ -137,8 +245,10 @@ export default function Home() {
       return;
     }
 
-    setTasks((currentTasks) =>
-      currentTasks.filter((currentTask) => currentTask.id !== task.id)
+    updateTasks((currentTasks) =>
+      currentTasks.filter(
+        (currentTask) => currentTask.id !== task.id
+      )
     );
   }
 
@@ -147,7 +257,9 @@ export default function Home() {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-icon">D</div>
-          <span>DevTask <strong>AI</strong></span>
+          <span>
+            DevTask <strong>AI</strong>
+          </span>
         </div>
 
         <p className="menu-label">MENU PRINCIPAL</p>
@@ -156,12 +268,15 @@ export default function Home() {
           <a href="#" className="nav-item active">
             <span>▦</span> Dashboard
           </a>
+
           <a href="#" className="nav-item">
             <span>✓</span> Minhas tarefas
           </a>
+
           <a href="#" className="nav-item">
             <span>▤</span> Projetos
           </a>
+
           <a href="#" className="nav-item">
             <span>▥</span> Relatórios
           </a>
@@ -173,6 +288,7 @@ export default function Home() {
           <a href="#" className="nav-item">
             <span>✦</span> Assistente IA
           </a>
+
           <a href="#" className="nav-item">
             <span>⚙</span> Configurações
           </a>
@@ -180,6 +296,7 @@ export default function Home() {
 
         <div className="sidebar-user">
           <div className="avatar">BC</div>
+
           <div>
             <strong>Bruno Cavalli</strong>
             <small>Administrador</small>
@@ -196,7 +313,11 @@ export default function Home() {
 
           <div className="topbar-actions">
             <TodayDate />
-            <button className="notification-button" aria-label="Notificações">
+
+            <button
+              className="notification-button"
+              aria-label="Notificações"
+            >
               ♧
             </button>
           </div>
@@ -205,10 +326,15 @@ export default function Home() {
         <section className="welcome">
           <div>
             <h2>Olá, Bruno! 👋</h2>
-            <p>Veja o resumo das suas atividades e acompanhe seu progresso.</p>
+            <p>
+              Veja o resumo das suas atividades e acompanhe seu progresso.
+            </p>
           </div>
 
-          <button className="primary-button" onClick={handleOpenCreate}>
+          <button
+            className="primary-button"
+            onClick={handleOpenCreate}
+          >
             + Nova tarefa
           </button>
         </section>
@@ -219,6 +345,7 @@ export default function Home() {
               <span>Total de tarefas</span>
               <span className="stat-icon purple">▦</span>
             </div>
+
             <strong className="stat-number">{tasks.length}</strong>
             <small>Tarefas cadastradas</small>
           </article>
@@ -228,6 +355,7 @@ export default function Home() {
               <span>Em andamento</span>
               <span className="stat-icon blue">◷</span>
             </div>
+
             <strong className="stat-number">{inProgressTasks}</strong>
             <small>Tarefas em execução</small>
           </article>
@@ -237,6 +365,7 @@ export default function Home() {
               <span>Pendentes</span>
               <span className="stat-icon orange">◴</span>
             </div>
+
             <strong className="stat-number">{pendingTasks}</strong>
             <small>Aguardando execução</small>
           </article>
@@ -246,6 +375,7 @@ export default function Home() {
               <span>Concluídas</span>
               <span className="stat-icon green">✓</span>
             </div>
+
             <strong className="stat-number">{completedTasks}</strong>
             <small>Tarefas finalizadas</small>
           </article>
@@ -255,10 +385,15 @@ export default function Home() {
           <div className="section-header">
             <div>
               <h2>Tarefas recentes</h2>
-              <p>Acompanhe as atividades do seu workspace.</p>
+              <p>
+                Acompanhe as atividades do seu workspace.
+              </p>
             </div>
 
-            <button className="secondary-button" onClick={handleOpenCreate}>
+            <button
+              className="secondary-button"
+              onClick={handleOpenCreate}
+            >
               Nova tarefa
             </button>
           </div>
@@ -275,11 +410,15 @@ export default function Home() {
                   <small>{task.description}</small>
                 </div>
 
-                <span className={`priority ${getPriorityClass(task.priority)}`}>
+                <span
+                  className={`priority ${getPriorityClass(task.priority)}`}
+                >
                   {task.priority}
                 </span>
 
-                <span className="task-status">{task.status}</span>
+                <span className="task-status">
+                  {task.status}
+                </span>
 
                 <div className="task-actions">
                   <button
@@ -307,7 +446,9 @@ export default function Home() {
 
             {tasks.length === 0 && (
               <p className="empty-tasks">
-              Nenhuma tarefa cadastrada. Clique em &quot;Nova tarefa&quot; para começar.              </p>
+                Nenhuma tarefa cadastrada. Clique em
+                &quot;Nova tarefa&quot; para começar.
+              </p>
             )}
           </div>
         </section>
@@ -330,6 +471,7 @@ export default function Home() {
                 <h2 id="modal-title">
                   {editingTask ? "Editar tarefa" : "Nova tarefa"}
                 </h2>
+
                 <p>
                   {editingTask
                     ? "Atualize as informações desta atividade."
@@ -347,9 +489,15 @@ export default function Home() {
               </button>
             </div>
 
-            <form key={editingTask?.id ?? "new"} onSubmit={handleSaveTask}>
+            <form
+              key={editingTask?.id ?? "new"}
+              onSubmit={handleSaveTask}
+            >
               <div className="form-group">
-                <label htmlFor="title">Título da tarefa *</label>
+                <label htmlFor="title">
+                  Título da tarefa *
+                </label>
+
                 <input
                   id="title"
                   name="title"
@@ -363,7 +511,10 @@ export default function Home() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="description">Descrição</label>
+                <label htmlFor="description">
+                  Descrição
+                </label>
+
                 <textarea
                   id="description"
                   name="description"
@@ -376,7 +527,10 @@ export default function Home() {
 
               <div className="form-row">
                 <div className="form-group">
-                  <label htmlFor="priority">Prioridade</label>
+                  <label htmlFor="priority">
+                    Prioridade
+                  </label>
+
                   <select
                     id="priority"
                     name="priority"
@@ -389,7 +543,10 @@ export default function Home() {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="status">Status</label>
+                  <label htmlFor="status">
+                    Status
+                  </label>
+
                   <select
                     id="status"
                     name="status"
@@ -403,7 +560,10 @@ export default function Home() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="dueDate">Prazo</label>
+                <label htmlFor="dueDate">
+                  Prazo
+                </label>
+
                 <input
                   id="dueDate"
                   name="dueDate"
@@ -421,8 +581,13 @@ export default function Home() {
                   Cancelar
                 </button>
 
-                <button type="submit" className="primary-button">
-                  {editingTask ? "Salvar alterações" : "Salvar tarefa"}
+                <button
+                  type="submit"
+                  className="primary-button"
+                >
+                  {editingTask
+                    ? "Salvar alterações"
+                    : "Salvar tarefa"}
                 </button>
               </div>
             </form>
